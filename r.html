@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GOLDEN ART AI</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    <style>
+        /* Custom CSS for GOLDEN ART AI */
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #0d0f1c; /* Dark Blue-Gray Background */
+            color: #d1d5db;
+        }
+
+        /* Loading spinner animation */
+        .spinner {
+            border: 4px solid rgba(255, 255, 255, 0.3);
+            border-top: 4px solid #fff;
+            border-radius: 50%;
+            width: 24px;
+            height: 24px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        /* Custom scrollbar for better visual integration */
+        ::-webkit-scrollbar {
+            width: 8px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #1f2937;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #4b5563;
+            border-radius: 4px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #6b7280;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col items-center p-4 sm:p-8">
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, addDoc, onSnapshot, query, orderBy, serverTimestamp, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global variables for Firebase services
+        window.app = null;
+        window.db = null;
+        window.auth = null;
+        window.userId = null;
+        window.isAuthReady = false;
+
+        // Firebase Initialization
+        const initializeFirebase = async () => {
+            try {
+                // Use global variables provided by the environment
+                const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+                window.app = initializeApp(firebaseConfig);
+                window.db = getFirestore(window.app);
+                window.auth = getAuth(window.app);
+                setLogLevel('debug'); // Enable Firestore logging
+
+                // Authenticate the user with the provided token or anonymously
+                const authToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+                if (authToken) {
+                    await signInWithCustomToken(window.auth, authToken);
+                } else {
+                    await signInAnonymously(window.auth);
+                }
+
+                // Wait for the auth state to be ready
+                window.auth.onAuthStateChanged(user => {
+                    if (user) {
+                        window.userId = user.uid;
+                    } else {
+                        // Use a random ID if not signed in (for anonymous sessions)
+                        window.userId = 'anon-' + (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2, 15));
+                    }
+                    window.isAuthReady = true;
+                    console.log('Firebase initialized. User ID:', window.userId);
+
+                    // Start listening to history once auth is ready
+                    loadHistory();
+                });
+            } catch (e) {
+                console.error("Error initializing Firebase:", e);
+                // Fallback to anonymous user ID if auth fails
+                window.userId = 'anon-' + (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2, 15));
+                window.isAuthReady = true;
+                loadHistory();
+            }
+        };
+
+        // Save history to Firestore
+        window.saveHistory = async (prompt, output, type) => {
+            if (!window.db || !window.isAuthReady) {
+                console.error("Firestore not ready. Cannot save history.");
+                return;
+            }
+
+            const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+            const historyPath = `artifacts/${appId}/users/${window.userId}/history`;
+            try {
+                await addDoc(collection(window.db, historyPath), {
+                    prompt: prompt,
+                    output: output,
+                    type: type,
+                    timestamp: serverTimestamp()
+                });
+                console.log("History saved successfully.");
+            } catch (e) {
+                console.error("Error saving document:", e);
+            }
+        };
+
+        // Load history and listen for real-time updates
+        window.loadHistory = () => {
+            const historyList = document.getElementById('history-list');
+            if (!window.db || !window.isAuthReady) {
+                console.error("Firestore not ready. Cannot load history.");
+                return;
+            }
+
+            const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+            const historyPath = `artifacts/${appId}/users/${window.userId}/history`;
+            const q = query(collection(window.db, historyPath), orderBy('timestamp', 'desc'));
+
+            onSnapshot(q, (snapshot) => {
+                historyList.innerHTML = ''; // Clear previous history
+                if (snapshot.empty) {
+                    historyList.innerHTML = '<p class="text-center text-gray-400">Your history will appear here.</p>';
+                    return;
+                }
+
+                snapshot.forEach(doc => {
+                    const data = doc.data();
+                    const item = document.createElement('div');
+                    item.className = 'bg-gray-800 p-4 rounded-lg mb-4 shadow-lg';
+                    item.innerHTML = `
+                        <p class="font-bold text-gray-300">Prompt:</p>
+                        <p class="text-gray-400 mb-2">${data.prompt}</p>
+                        <p class="font-bold text-gray-300">Output:</p>
+                        <div class="bg-gray-700 p-2 rounded-md mt-1 overflow-auto max-h-48">
+                            ${data.type === 'image' ? `<img src="${data.output}" alt="Generated Image" class="w-full h-auto rounded-md object-contain">` : `<p>${data.output}</p>`}
+                        </div>
+                        <p class="text-xs text-right text-gray-500 mt-2">${data.timestamp ? new Date(data.timestamp.toDate()).toLocaleString() : 'Saving...'}</p>
+                    `;
+                    historyList.appendChild(item);
+                });
+            }, (error) => {
+                console.error("Error loading history:", error);
+                historyList.innerHTML = `<p class="text-center text-red-400">Error loading history. Please check the console.</p>`;
+            });
+        };
+
+        // Initialize on page load
+        window.addEventListener('load', initializeFirebase);
+    </script>
+
+    <div class="w-full max-w-5xl bg-[#1f2937] rounded-xl shadow-2xl p-4 sm:p-8">
+        <header class="text-center mb-6">
+            <h1 class="text-3xl sm:text-4xl font-extrabold text-[#f3f4f6]">GOLDEN ART AI</h1>
+            <p id="userIdDisplay" class="text-sm text-gray-500 mt-2 font-mono truncate"></p>
+        </header>
+
+        <nav class="w-full mb-6">
+            <div class="flex flex-wrap justify-center sm:justify-around items-center space-x-2 sm:space-x-4">
+                <button data-tab="text" class="tab-button active-tab px-4 py-2 rounded-full font-semibold transition-colors duration-300 bg-blue-600 text-white hover:bg-blue-700">Text</button>
+                <button data-tab="image-gen" class="tab-button px-4 py-2 rounded-full font-semibold transition-colors duration-300 bg-gray-700 text-gray-300 hover:bg-blue-700 hover:text-white">Image Gen</button>
+                <button data-tab="code-gen" class="tab-button px-4 py-2 rounded-full font-semibold transition-colors duration-300 bg-gray-700 text-gray-300 hover:bg-blue-700 hover:text-white">Code Gen</button>
+                <button data-tab="prompt-enhance" class="tab-button px-4 py-2 rounded-full font-semibold transition-colors duration-300 bg-gray-700 text-gray-300 hover:bg-blue-700 hover:text-white">Prompt Enhance</button>
+                <button data-tab="history" class="tab-button px-4 py-2 rounded-full font-semibold transition-colors duration-300 bg-gray-700 text-gray-300 hover:bg-blue-700 hover:text-white">History</button>
+            </div>
+        </nav>
+
+        <main class="w-full">
+            <div id="text-section" class="tab-section active-section">
+                <div class="bg-gray-800 p-6 rounded-lg shadow-lg">
+                    <h2 class="text-2xl font-bold mb-4 text-gray-200">Generate Text</h2>
+                    <textarea id="textPrompt" class="w-full h-32 p-4 mb-4 rounded-lg bg-gray-700 text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="Type your text prompt here..."></textarea>
+                    <div class="flex items-center justify-between">
+                        <button id="generateTextBtn" class="flex-1 py-3 px-6 rounded-full bg-blue-600 text-white font-bold hover:bg-blue-700 transition-colors duration-300 disabled:opacity-50 disabled:cursor-not-allowed">
+                            <span id="textBtnText">Generate</span>
+                            <div id="textSpinner" class="spinner hidden mx-auto"></div>
+                        </button>
+                    </div>
+                    <div id="textOutput" class="bg-gray-900 p-4 rounded-lg mt-6 shadow-inner text-gray-300 overflow-auto max-h-96 whitespace-pre-wrap"></div>
+                </div>
+            </div>
+
+            <div id="image-gen-section" class="tab-section hidden">
+                <div class="bg-gray-800 p-6 rounded-lg shadow-lg">
+                    <h2 class="text-2xl font-bold mb-4 text-gray-200">Generate Image</h2>
+                    <textarea id="imageGenPrompt" class="w-full h-32 p-4 mb-4 rounded-lg bg-gray-700 text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="Describe the image you want to generate..."></textarea>
+                    <button id="generateImageBtn" class="w-full py-3 px-6 rounded-full bg-purple-600 text-white font-bold hover:bg-purple-700 transition-colors duration-300 disabled:opacity-50 disabled:cursor-not-allowed">
+                        <span id="imageBtnText">Generate Image</span>
+                        <div id="imageSpinner" class="spinner hidden mx-auto"></div>
+                    </button>
+                    <div id="imageOutput" class="bg-gray-900 p-4 rounded-lg mt-6 shadow-inner flex justify-center items-center">
+                        <img id="generatedImage" class="w-full h-auto rounded-lg hidden" alt="Generated Image">
+                    </div>
+                </div>
+            </div>
+
+            <div id="code-gen-section" class="tab-section hidden">
+                <div class="bg-gray-800 p-6 rounded-lg shadow-lg">
+                    <h2 class="text-2xl font-bold mb-4 text-gray-200">Generate Code</h2>
+                    <textarea id="codeGenPrompt" class="w-full h-32 p-4 mb-4 rounded-lg bg-gray-700 text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="Describe the code you want to generate (e.g., 'a Python function for bubble sort')..."></textarea>
+                    <button id="generateCodeBtn" class="w-full py-3 px-6 rounded-full bg-teal-600 text-white font-bold hover:bg-teal-700 transition-colors duration-300 disabled:opacity-50 disabled:cursor-not-allowed">
+                        <span id="codeBtnText">Generate Code</span>
+                        <div id="codeSpinner" class="spinner hidden mx-auto"></div>
+                    </button>
+                    <pre id="codeOutput" class="bg-gray-900 p-4 rounded-lg mt-6 shadow-inner text-gray-300 overflow-auto max-h-96 whitespace-pre-wrap"><code id="codeOutputText"></code></pre>
+                </div>
+            </div>
+
+            <div id="prompt-enhance-section" class="tab-section hidden">
+                <div class="bg-gray-800 p-6 rounded-lg shadow-lg">
+                    <h2 class="text-2xl font-bold mb-4 text-gray-200">Enhance Prompt</h2>
+                    <textarea id="enhanceInput" class="w-full h-32 p-4 mb-4 rounded-lg bg-gray-700 text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="Enter a brief prompt to get a more detailed version..."></textarea>
+                    <button id="enhanceBtn" class="w-full py-3 px-6 rounded-full bg-orange-600 text-white font-bold hover:bg-orange-700 transition-colors duration-300 disabled:opacity-50 disabled:cursor-not-allowed">
+                        <span id="enhanceBtnText">Enhance</span>
+                        <div id="enhanceSpinner" class="spinner hidden mx-auto"></div>
+                    </button>
+                    <div id="enhanceOutput" class="bg-gray-900 p-4 rounded-lg mt-6 shadow-inner text-gray-300 overflow-auto max-h-96 whitespace-pre-wrap"></div>
+                </div>
+            </div>
+
+            <div id="history-section" class="tab-section hidden">
+                <div class="bg-gray-800 p-6 rounded-lg shadow-lg">
+                    <h2 class="text-2xl font-bold mb-4 text-gray-200">Your Generation History</h2>
+                    <div id="history-list" class="space-y-4 max-h-[80vh] overflow-y-auto">
+                        </div>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', function() {
+            const tabs = document.querySelectorAll('.tab-button');
+            const sections = document.querySelectorAll('.tab-section');
+            const userIdDisplay = document.getElementById('userIdDisplay');
+
+            // Tab switching logic
+            tabs.forEach(tab => {
+                tab.addEventListener('click', () => {
+                    const tabId = tab.getAttribute('data-tab');
+
+                    // Deactivate all tabs and sections
+                    tabs.forEach(t => t.classList.remove('active-tab', 'bg-blue-600', 'text-white', 'bg-purple-600', 'bg-teal-600', 'bg-orange-600'));
+                    tabs.forEach(t => t.classList.add('bg-gray-700', 'text-gray-300'));
+                    sections.forEach(s => s.classList.add('hidden'));
+
+                    // Activate the selected tab and section
+                    tab.classList.add('active-tab');
+                    const activeSection = document.getElementById(`${tabId}-section`);
+                    if (activeSection) {
+                        activeSection.classList.remove('hidden');
+                        // Add specific color for the active tab
+                        if (tabId === 'text') tab.classList.replace('bg-gray-700', 'bg-blue-600');
+                        if (tabId === 'image-gen') tab.classList.replace('bg-gray-700', 'bg-purple-600');
+                        if (tabId === 'code-gen') tab.classList.replace('bg-gray-700', 'bg-teal-600');
+                        if (tabId === 'prompt-enhance') tab.classList.replace('bg-gray-700', 'bg-orange-600');
+                        if (tabId === 'history') tab.classList.replace('bg-gray-700', 'bg-blue-600');
+                        tab.classList.replace('text-gray-300', 'text-white');
+                    }
+                });
+            });
+
+            // Set up initial active tab state and display the user ID
+            const initialTab = document.querySelector('.active-tab');
+            if (initialTab) {
+                initialTab.click();
+            }
+
+            // Set up a listener for Firebase auth state to display the user ID
+            const checkAuthAndDisplayId = setInterval(() => {
+                if (window.isAuthReady && window.userId) {
+                    userIdDisplay.textContent = `User ID: ${window.userId}`;
+                    clearInterval(checkAuthAndDisplayId);
+                }
+            }, 100);
+
+            // Function to handle API calls with exponential backoff
+            async function fetchWithRetry(url, options, retries = 3, delay = 1000) {
+                for (let i = 0; i < retries; i++) {
+                    try {
+                        const response = await fetch(url, options);
+                        if (!response.ok) {
+                            if (response.status === 429) { // Too Many Requests
+                                if (i < retries - 1) {
+                                    await new Promise(res => setTimeout(res, delay));
+                                    delay *= 2; // Exponential backoff
+                                    continue;
+                                }
+                            }
+                            throw new Error(`API response was not ok. Status: ${response.status}`);
+                        }
+                        return response;
+                    } catch (error) {
+                        if (i === retries - 1) throw error;
+                        await new Promise(res => setTimeout(res, delay));
+                        delay *= 2; // Exponential backoff
+                    }
+                }
+            }
+            
+            // Text Generation Function
+            async function generateText() {
+                const prompt = document.getElementById('textPrompt').value;
+                if (!prompt) return;
+
+                const button = document.getElementById('generateTextBtn');
+                const btnText = document.getElementById('textBtnText');
+                const spinner = document.getElementById('textSpinner');
+                const outputDiv = document.getElementById('textOutput');
+                
+                button.disabled = true;
+                btnText.textContent = '';
+                spinner.classList.remove('hidden');
+                outputDiv.textContent = 'Generating...';
+
+                try {
+                    const apiKey = "AIzaSyCdgaQ9vZkoCKRDKZBHb3mSy1LwWB-7Itw";
+                    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
+                    
+                    const payload = {
+                        contents: [{ parts: [{ text: prompt }] }],
+                        tools: [{ "google_search": {} }],
+                        systemInstruction: { parts: [{ text: "You are a helpful assistant. Generate a high-quality, professional, and well-structured response to the user's query." }] },
+                    };
+
+                    const response = await fetchWithRetry(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    const result = await response.json();
+                    const text = result?.candidates?.[0]?.content?.parts?.[0]?.text || 'No response generated.';
+                    
+                    outputDiv.textContent = text;
+                    window.saveHistory(prompt, text, 'text'); // Save to Firestore
+                } catch (error) {
+                    console.error("Error generating text:", error);
+                    outputDiv.textContent = `Error: ${error.message}`;
+                } finally {
+                    button.disabled = false;
+                    btnText.textContent = 'Generate';
+                    spinner.classList.add('hidden');
+                }
+            }
+
+            // Image Generation Function
+            async function generateImage() {
+                const prompt = document.getElementById('imageGenPrompt').value;
+                if (!prompt) return;
+
+                const button = document.getElementById('generateImageBtn');
+                const btnText = document.getElementById('imageBtnText');
+                const spinner = document.getElementById('imageSpinner');
+                const imageContainer = document.getElementById('imageOutput');
+                const imageEl = document.getElementById('generatedImage');
+
+                button.disabled = true;
+                btnText.textContent = '';
+                spinner.classList.remove('hidden');
+                imageEl.src = '';
+                imageEl.classList.add('hidden');
+                imageContainer.innerHTML = '<div class="text-gray-400">Generating image...</div>';
+
+                try {
+                    const apiKey = "AIzaSyCdgaQ9vZkoCKRDKZBHb3mSy1LwWB-7Itw";
+                    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${apiKey}`;
+
+                    const payload = {
+                        instances: { prompt: prompt },
+                        parameters: { "sampleCount": 1 }
+                    };
+
+                    const response = await fetchWithRetry(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+                    
+                    const result = await response.json();
+                    const base64Data = result?.predictions?.[0]?.bytesBase64Encoded;
+                    
+                    if (base64Data) {
+                        const imageUrl = `data:image/png;base64,${base64Data}`;
+                        imageEl.src = imageUrl;
+                        imageEl.classList.remove('hidden');
+                        imageContainer.innerHTML = '';
+                        imageContainer.appendChild(imageEl);
+                        window.saveHistory(prompt, imageUrl, 'image'); // Save to Firestore
+                    } else {
+                        imageContainer.innerHTML = '<div class="text-red-400">Error: No image data returned.</div>';
+                    }
+                } catch (error) {
+                    console.error("Error generating image:", error);
+                    imageContainer.innerHTML = `<div class="text-red-400">Error: ${error.message}</div>`;
+                } finally {
+                    button.disabled = false;
+                    btnText.textContent = 'Generate Image';
+                    spinner.classList.add('hidden');
+                }
+            }
+
+            // Code Generation Function
+            async function generateCode() {
+                const prompt = document.getElementById('codeGenPrompt').value;
+                if (!prompt) return;
+
+                const button = document.getElementById('generateCodeBtn');
+                const btnText = document.getElementById('codeBtnText');
+                const spinner = document.getElementById('codeSpinner');
+                const outputCode = document.getElementById('codeOutputText');
+
+                button.disabled = true;
+                btnText.textContent = '';
+                spinner.classList.remove('hidden');
+                outputCode.textContent = 'Generating...';
+
+                try {
+                    const apiKey = "AIzaSyCdgaQ9vZkoCKRDKZBHb3mSy1LwWB-7Itw";
+                    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
+
+                    const payload = {
+                        contents: [{ parts: [{ text: `Generate a code snippet for the following request: ${prompt}. Only provide the code, no extra text.` }] }],
+                        systemInstruction: { parts: [{ text: "You are a code generation assistant. Provide clean, well-commented, and runnable code for the user's request." }] },
+                    };
+
+                    const response = await fetchWithRetry(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    const result = await response.json();
+                    const code = result?.candidates?.[0]?.content?.parts?.[0]?.text || 'No code generated.';
+
+                    outputCode.textContent = code;
+                    window.saveHistory(prompt, code, 'code'); // Save to Firestore
+                } catch (error) {
+                    console.error("Error generating code:", error);
+                    outputCode.textContent = `Error: ${error.message}`;
+                } finally {
+                    button.disabled = false;
+                    btnText.textContent = 'Generate Code';
+                    spinner.classList.add('hidden');
+                }
+            }
+
+            // Prompt Enhancement Function
+            async function enhancePrompt() {
+                const prompt = document.getElementById('enhanceInput').value;
+                if (!prompt) return;
+
+                const button = document.getElementById('enhanceBtn');
+                const btnText = document.getElementById('enhanceBtnText');
+                const spinner = document.getElementById('enhanceSpinner');
+                const outputDiv = document.getElementById('enhanceOutput');
+
+                button.disabled = true;
+                btnText.textContent = '';
+                spinner.classList.remove('hidden');
+                outputDiv.textContent = 'Enhancing...';
+
+                try {
+                    const apiKey = "AIzaSyCdgaQ9vZkoCKRDKZBHb3mSy1LwWB-7Itw";
+                    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
+
+                    const payload = {
+                        contents: [{ parts: [{ text: `Enhance the following prompt to be more descriptive and creative for an AI model: "${prompt}"` }] }],
+                        systemInstruction: { parts: [{ text: "You are a creative prompt enhancer. Take a user's short prompt and expand it into a detailed, descriptive prompt suitable for a text-to-image or text-to-text model. The enhanced prompt should be a single paragraph." }] },
+                    };
+
+                    const response = await fetchWithRetry(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    const result = await response.json();
+                    const enhancedPrompt = result?.candidates?.[0]?.content?.parts?.[0]?.text || 'No enhancement generated.';
+
+                    outputDiv.textContent = enhancedPrompt;
+                    window.saveHistory(prompt, enhancedPrompt, 'enhancement'); // Save to Firestore
+                } catch (error) {
+                    console.error("Error enhancing prompt:", error);
+                    outputDiv.textContent = `Error: ${error.message}`;
+                } finally {
+                    button.disabled = false;
+                    btnText.textContent = 'Enhance';
+                    spinner.classList.add('hidden');
+                }
+            }
+
+            // Attach event listeners to buttons
+            document.getElementById('generateTextBtn').addEventListener('click', generateText);
+            document.getElementById('generateImageBtn').addEventListener('click', generateImage);
+            document.getElementById('generateCodeBtn').addEventListener('click', generateCode);
+            document.getElementById('enhanceBtn').addEventListener('click', enhancePrompt);
+        });
+    </script>
+</body>
+</html>
